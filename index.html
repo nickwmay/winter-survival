@@ -553,6 +553,8 @@ const LOCK_SECONDS=15;
 function syncInd(now){
   clearTimeout(syncT.ind);
   const go=()=>{ if(!state||state.stage!=='individual') return Promise.resolve();
+    // The facilitator's list only counts if they click "I'm done" themselves.
+    if(me.isOwner && !draft.submitted) return Promise.resolve();
     draft.synced=true; PRIV.put(`draft/${state.session}`,draft).catch(()=>{});
     return PUB.put(kInd()+me.key,{name:me.name,ranking:draft.ranking.slice(),ts:Date.now(),submitted:!!draft.submitted}).catch(()=>{}); };
   if(now) return go();
@@ -1030,7 +1032,7 @@ function teamView(){
   return `<div class="teamtop">${bigTimer('Time left as a team')}${scenarioPanel()}</div>
   <div class="duo">
     <div class="panel"><div class="duo-head">
-      <div class="sec-h"><h2><span class="swatch" style="--tc:${TEAM_COLORS[myTeam]}"></span>${esc(teams[myTeam])}</h2>${me.isOwner&&assignedTeam()==null?'<button class="btn line" id="switchTeam" style="padding:5px 10px;font-size:13px">Back to all teams</button>':''}</div>
+      <div class="sec-h"><h2><span class="swatch" style="--tc:${TEAM_COLORS[myTeam]}"></span>${esc(teams[myTeam])}</h2>${assignedTeam()==null?'<button class="btn line" id="switchTeam" style="padding:5px 10px;font-size:13px">Switch team</button>':''}</div>
       <p class="muted">Agree on one order as a group. Don't average or vote: talk it through until everyone can live with it. This list is shared with your team and saves as you go. Choose one person to move the tags.</p>
       ${teamSub?`<div class="note ${teamSub.draft?'':'ok'}">${teamSub.draft?`Saved automatically. Last change by ${esc(teamSub.byName)} at ${new Date(teamSub.ts).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',second:'2-digit'})}.`:`${esc(teamSub.byName)} marked your team's ranking as final. You can still change it until the reveal.`}</div>`:''}</div>
       ${rankList(teamDraft,{locked:false,list:'team'})}

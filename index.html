@@ -368,22 +368,14 @@
    SETUP: edit this block, nothing else is required.
    ===================================================================== */
 const GAME_CONFIG = {
-  // 'local'    = demo mode. Everything lives in this browser, so it only
-  //              syncs between tabs on one computer. Good for a dry run.
-  // 'firebase' = real group mode. Players join from their own devices.
-  //              Needs a free Firebase Realtime Database (see README).
-  backend: 'local',
-
-  // Firebase Realtime Database URL, used only when backend is 'firebase'.
+  // Firebase Realtime Database URL. Leave it empty and the page runs in
+  // demo mode, where everything stays in one browser.
   // Example: 'https://my-winter-survival-default-rtdb.firebaseio.com'
-  firebaseUrl: '',
+  firebaseUrl: 'https://winter-survival-4fef0-default-rtdb.firebaseio.com',
 
-  // A word that keeps different groups apart. Change it for each event.
-  room: 'demo',
-
-  // Optional PIN the facilitator types when opening the page with ?host.
-  // Leave empty to skip the PIN.
-  hostPin: '',
+  // How many days a session's links keep working. Keep it in step with
+  // the number in database.rules.json.
+  roomDays: 14,
 };
 
 /* Expert ranking (1 = most important). Source: Mark Wanvig, former
@@ -396,15 +388,40 @@ const ANSWER_KEY = {key:{lighter:1,steelwool:2,clothes:3,crisco:4,canvas:5,ax:6,
    Backend layer. Gives the game the same small storage and sign-in
    interface it was written against: shared (public), host-only
    (protected) and per-player (private) key-value storage.
+
+   Three ways the page opens:
+   - ?room=abc123          a player in a real session (needs firebaseUrl)
+   - ?room=abc123&host=KEY the facilitator of that session
+   - no room               a "start a session" page, or the one-browser
+                           demo if there is no firebaseUrl or ?host / ?demo
    ===================================================================== */
 (function(){
-  const room = String(GAME_CONFIG.room||'demo').replace(/[^a-zA-Z0-9_-]/g,'-');
   const params = new URLSearchParams(location.search);
+  const base = String(GAME_CONFIG.firebaseUrl||'').replace(/\/+$/,'');
+  const roomParam = (params.get('room')||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const live = !!base && !!roomParam;
+  GAME_CONFIG.backend = live ? 'firebase' : 'local';
+  window.WS_LANDING = !!base && !roomParam && !params.has('host') && !params.has('demo');
+  const room = live ? roomParam : 'demo';
   const wantsHost = params.has('host');
+  const hostKey = params.get('host')||'';
   const LS = window.localStorage;
-  // Who you are: per tab in local demo mode (so several tabs can play),
-  // per browser in firebase mode (so a refresh keeps your place).
-  const ID = GAME_CONFIG.backend==='firebase' ? window.localStorage : window.sessionStorage;
+  // Who you are: per tab in demo mode (so several tabs can play),
+  // per browser in a real session (so a refresh keeps your place).
+  const ID = live ? window.localStorage : window.sessionStorage;
+  const sha256 = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  const rand = n => { const c='abcdefghijkmnpqrstuvwxyz23456789', a=crypto.getRandomValues(new Uint8Array(n)); return [...a].map(x=>c[x%c.length]).join(''); };
+  const metaUrl = r => `${base}/wsurv/${r}/meta.json`;
+
+  window.GameRooms = {
+    async create(){
+      const id = rand(8), key = rand(20);
+      const r = await fetch(metaUrl(id),{method:'PUT',body:JSON.stringify({created:{'.sv':'timestamp'},hostHash:await sha256(key)})});
+      if(!r.ok) throw new Error('Could not create the session ('+r.status+')');
+      const page = location.origin+location.pathname;
+      return {room:id, player:`${page}?room=${id}`, host:`${page}?room=${id}&host=${key}`};
+    }
+  };
   const clone = v => v==null ? null : JSON.parse(JSON.stringify(v));
 
   function localStore(ns){
@@ -418,8 +435,6 @@ const ANSWER_KEY = {key:{lighter:1,steelwool:2,clothes:3,crisco:4,canvas:5,ax:6,
   }
 
   function firebaseStore(ns){
-    const base = String(GAME_CONFIG.firebaseUrl||'').replace(/\/+$/,'');
-    if(!base) throw new Error('Set firebaseUrl in GAME_CONFIG, or switch backend to local');
     const url = k => `${base}/wsurv/${room}/${ns}/${k.split('/').map(encodeURIComponent).join('/')}.json`;
     const req = async (k,opt) => { const r=await fetch(url(k),opt); if(!r.ok) throw new Error('Storage error '+r.status); return r.json(); };
     return {
@@ -448,6 +463,12 @@ const ANSWER_KEY = {key:{lighter:1,steelwool:2,clothes:3,crisco:4,canvas:5,ax:6,
   let isHost = false;
   window.GameAuth = {
     async viewer(){
+      let meta = null;
+      if(live){
+        meta = await fetch(metaUrl(room)).then(r=>r.ok?r.json():null).catch(()=>null);
+        if(!meta) throw new Error('This session link doesn\'t work. Check you copied all of it, or ask your facilitator for a new one');
+        if(Date.now()-meta.created > GAME_CONFIG.roomDays*864e5) throw new Error('This session has ended. Ask your facilitator for a new link');
+      }
       let name = ID.getItem('wsurv/name');
       if(!name || params.has('rename')){
         // Some in-app browsers block prompts; fall back to a guest name.
@@ -456,10 +477,7 @@ const ANSWER_KEY = {key:{lighter:1,steelwool:2,clothes:3,crisco:4,canvas:5,ax:6,
         if(!name) return null;
         ID.setItem('wsurv/name', name);
       }
-      if(wantsHost){
-        if(!GAME_CONFIG.hostPin || ID.getItem('wsurv/host-ok')===GAME_CONFIG.hostPin){ isHost=true; }
-        else { const pin=window.prompt('Facilitator PIN:'); if(pin===GAME_CONFIG.hostPin){ isHost=true; ID.setItem('wsurv/host-ok',pin); } }
-      }
+      if(wantsHost && (!live || (hostKey && meta.hostHash===await sha256(hostKey)))) isHost=true;
       if(isHost){
         const priv = window.GameStorage.private;
         if(!(await priv.get('answer_key'))) await priv.put('answer_key', ANSWER_KEY);
@@ -659,8 +677,37 @@ function renderMap(){
       <div class="compactfacts"><span><b>−25°</b>day</span><span><b>−40°</b>night</span><span><b>20 mi</b>to town</span><span><b>12</b>items salvaged</span></div></div></section>`;
 }
 
+/* ---------- Start a session (no room in the link) ---------- */
+function landing(){
+  $('#who').textContent=''; $('#stagePill').textContent='New session'; $('#steps').style.display='none';
+  $('#mapSlot').innerHTML=`<section class="map">${topoSVG()}<div class="in"><div class="copy">
+    <h1 class="headline">Pack something warm.</h1>
+    <p class="lede">A team game for about 45 minutes. Everyone ranks 12 things salvaged from a plane crash, then each team has to agree on one list. Then the expert answer comes out.</p>
+    <div class="row" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:22px"><button class="btn go" id="newRoom">Start a session</button><a class="btn line" style="text-decoration:none" href="?demo&host">Try the demo first</a></div>
+    </div></div></section>`;
+  $('#app').innerHTML='';
+  $('#newRoom').onclick=async e=>{
+    e.target.disabled=true; e.target.textContent='Setting up…';
+    try{
+      const r=await GameRooms.create();
+      const field=(id,label,hint,url)=>`<div style="margin-top:18px"><p style="font-weight:700">${label}</p><p class="muted small">${hint}</p>
+        <div style="display:flex;gap:8px;margin-top:8px"><input id="${id}" readonly value="${esc(url)}" style="flex:1;min-width:0;font:inherit;padding:10px;border:1.5px solid var(--ink);border-radius:3px;background:#fff">
+        <button class="btn line" data-copy="${id}">Copy</button></div></div>`;
+      $('#app').innerHTML=`<div class="panel" id="roomReady"><h2>Your session is ready</h2>
+        ${field('playerLink','Send this link to your players','They type their name and wait on a locked page until you start.',r.player)}
+        ${field('hostLink','Your facilitator link','Keep this one to yourself. It opens the controls, and there is no way to get it back, so bookmark it.',r.host)}
+        <p style="margin-top:20px"><a class="btn go" style="display:inline-block;text-decoration:none" href="${esc(r.host)}">Open the facilitator view</a></p>
+        <p class="muted small" style="margin-top:14px">Both links work for ${GAME_CONFIG.roomDays} days.</p></div>`;
+      $('#app').querySelectorAll('[data-copy]').forEach(b=>b.onclick=async()=>{const i=$('#'+b.dataset.copy);i.select();try{await navigator.clipboard.writeText(i.value);}catch(_){document.execCommand('copy');}toast('Copied');});
+      $('#roomReady').scrollIntoView({behavior:'smooth'});
+      e.target.textContent='Session ready';
+    }catch(err){ e.target.disabled=false; e.target.textContent='Start a session'; toast(err.message||'Something went wrong. Try again.'); }
+  };
+}
+
 /* ---------- Boot ---------- */
 async function boot(){
+  if(window.WS_LANDING) return landing();
   let v = await Promise.resolve(GameAuth.viewer());
   if(v && (v.viewer||v.user)) v = v.viewer||v.user;
   const email = v && (v.email||v.emailAddress||v.mail||'');
@@ -1273,7 +1320,7 @@ async function changeStage(s, skipConfirm){
   if(s==='reveal'){
     if(!skipConfirm && !confirm('Reveal the expert answers and scores to everyone?')) return;
     const key=await PRIV.get('answer_key');
-    if(!key||!key.key){alert('The answer key is missing. Open the page with ?host in the address and refresh.');await setState({pending:null});return;}
+    if(!key||!key.key){alert('The answer key is missing. Open the page with your facilitator link and refresh.');await setState({pending:null});return;}
     await P.put('answers',key);
   } else {
     await P.delete('answers');
@@ -1285,7 +1332,7 @@ async function revealNext(){
   const shown=(state.shown||[]).slice();
   if(shown.length>=3) return changeStage('reveal',true);
   const key=await PRIV.get('answer_key');
-  if(!key||!key.key){alert('The answer key is missing. Open the page with ?host in the address and refresh.');return;}
+  if(!key||!key.key){alert('The answer key is missing. Open the page with your facilitator link and refresh.');return;}
   const order=Object.keys(key.key).sort((a,b)=>key.key[a]-key.key[b]);
   shown.push(order[shown.length]);
   await setState({shown});

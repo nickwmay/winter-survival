@@ -1,0 +1,13 @@
+{
+  "rules": {
+    "wsurv": {
+      "$room": {
+        ".read": "$room.matches(/^[a-z0-9]{8}$/)",
+        ".write": "$room.matches(/^[a-z0-9]{8}$/) && ((data.child('meta/created').exists() && data.child('meta/created').val() > now - 1209600000) || (!data.child('meta').exists() && newData.child('meta/created').val() == now))",
+        "meta": {
+          ".validate": "!data.exists() && newData.hasChildren(['created', 'hostHash']) && newData.child('hostHash').isString() && newData.child('hostHash').val().length == 64"
+        }
+      }
+    }
+  }
+}
